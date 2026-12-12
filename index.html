@@ -56,6 +56,7 @@ button:disabled{opacity:.4}
 .top{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 16px 8px;border-bottom:1px solid var(--line)}
 .bar{display:flex;gap:10px;align-items:center}
 .bar .title{flex:1;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar #repBtn{flex:none;white-space:nowrap;min-height:48px}
 .bar select{flex:1;min-width:0;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--panel);padding:0 10px}
 .wavewrap{margin-top:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 canvas#wave{display:block;width:100%;height:64px;touch-action:none}
@@ -75,6 +76,8 @@ canvas#wave{display:block;width:100%;height:64px;touch-action:none}
 main{padding:12px 16px 40px;display:grid;gap:12px}
 @media (min-width:760px){ main{grid-template-columns:1fr 1fr;align-items:start} .col{display:grid;gap:12px} }
 .col{display:grid;gap:12px}
+/* 「＋ 今の位置にマーカー」はマーカー一覧をスクロールしても、上の固定部分のすぐ下に残す */
+#addM{position:sticky;top:calc(var(--top-h, 0px) + 8px);z-index:4;margin-bottom:8px;box-shadow:0 0 0 6px var(--panel),0 6px 10px -4px rgba(0,0,0,.25)}
 /* PC・タブレット（2列）：マーカー一覧をスクロールしても、A-Bリピートと再生速度は画面に残す */
 @media (min-width:760px) and (min-height:561px){
   .col.side{position:sticky;top:calc(var(--top-h, 0px) + 12px);max-height:calc(100vh - var(--top-h, 0px) - 24px);overflow-y:auto}
@@ -87,6 +90,7 @@ main{padding:12px 16px 40px;display:grid;gap:12px}
   .transport{gap:5px} .transport .lg{display:none} .transport button{white-space:nowrap}
   .time{margin:4px 0}
   canvas#wave{max-height:calc(100vh - 250px);max-height:calc(100dvh - 250px);min-height:48px}
+  #addM{top:8px}   /* 横向きは上の固定部分が左側にあるので、画面のいちばん上に固定 */
 }
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px}
 .panel h2{font-size:15px;color:var(--muted);margin:0 0 10px;font-weight:700;letter-spacing:.04em}
@@ -129,13 +133,15 @@ input[type=range]{width:100%;height:40px;accent-color:var(--accent)}
 .medit button{padding:0 12px!important;white-space:nowrap}
 .medit .del{color:var(--danger)}
 .empty{color:var(--muted);text-align:center;padding:14px 0}
+/* 「先頭」「最後」の固定マーカー：灰色の記号で通常のマーカーと区別 */
+.mrow.fixed{border-style:dashed}
+.mrow.fixed .mnum{background:var(--muted);font-size:13px}
 .hint{color:var(--muted);font-size:14px;line-height:1.6;margin:0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--head);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s;max-width:calc(100% - 32px);z-index:20}
 .toast.show{opacity:.95}
 #trialStop{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;padding:24px;text-align:center}
 #trialStop h2{font-size:22px;margin:0 0 8px}
 #trialStop p{color:var(--muted);margin:0}
-.hidden{display:none!important}
 </style>
 </head>
 <body>
@@ -144,6 +150,7 @@ input[type=range]{width:100%;height:40px;accent-color:var(--accent)}
     <button class="primary" id="openBtn">📂 曲を開く</button>
     <select id="songSel" class="hidden" aria-label="曲の選択"></select>
     <div class="title" id="title">曲が選ばれていません</div>
+    <button class="small" id="repBtn" title="曲の終わりでどうするか（タップで切り替え）">リピートなし</button>
     <input type="file" id="fileIn" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma" multiple hidden>
   </div>
   <div class="wavewrap">
@@ -197,8 +204,7 @@ input[type=range]{width:100%;height:40px;accent-color:var(--accent)}
         <button class="small" id="bP">+0.1</button>
       </div>
       <div class="row">
-        <button class="grow" id="loopBtn">🔁 リピート OFF</button>
-        <button id="goA">A点へ</button>
+        <button class="grow" id="goA">A点へ</button>
         <button id="clearAB">クリア</button>
       </div>
     </section>
@@ -344,16 +350,47 @@ async function readSoundItMarkers(file){
   }
   return out.sort((x, y) => x.t - y.t);
 }
+/* m4a / mp4 のチャプター（moov/udta/chpl。ffmpeg で入れたマーカー）を読む */
+async function readM4aChapters(file){
+  if(!/\.(m4a|mp4|aac)$/i.test(file.name)) return [];
+  const view = async (pos, len) => new DataView(await file.slice(pos, pos + len).arrayBuffer());
+  const tag = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+  // [from, to) の中から type の箱を探す → [中身の先頭, 終わり]
+  const findBox = async (from, to, type) => {
+    for(let pos = from, guard = 0; pos + 8 <= to && guard < 500; guard++){
+      const h = await view(pos, 16); let size = h.getUint32(0), hl = 8;
+      if(size === 1){ size = h.getUint32(8) * 4294967296 + h.getUint32(12); hl = 16; }
+      else if(size === 0) size = to - pos;
+      if(size < hl) return null;
+      if(tag(h, 4) === type) return [pos + hl, pos + size];
+      pos += size;
+    }
+    return null;
+  };
+  const moov = await findBox(0, file.size, 'moov'); if(!moov) return [];
+  const udta = await findBox(moov[0], moov[1], 'udta'); if(!udta) return [];
+  const chpl = await findBox(udta[0], udta[1], 'chpl'); if(!chpl) return [];
+  const b = new Uint8Array(await file.slice(chpl[0], chpl[1]).arrayBuffer()), dv = new DataView(b.buffer);
+  const dec = new TextDecoder('utf-8'), out = [];
+  const n = b[8]; let p = 9;   // 版(1)・フラグ(3)・予備(4)・数(1)、各チャプター = 開始(8, 100ns 単位)・名前の長さ(1)・名前
+  for(let i = 0; i < n && p + 9 <= b.length; i++){
+    const t = (dv.getUint32(p) * 4294967296 + dv.getUint32(p + 4)) / 1e7, l = b[p + 8];
+    out.push({ t: Math.round(t * 1000) / 1000, label: dec.decode(b.subarray(p + 9, p + 9 + l)).trim() });
+    p += 9 + l;
+  }
+  return out.sort((x, y) => x.t - y.t);
+}
 async function importSoundIt(f, k){
   try{
-    const ms = await readSoundItMarkers(f);
+    const m4a = /\.(m4a|mp4|aac)$/i.test(f.name);
+    const ms = m4a ? await readM4aChapters(f) : await readSoundItMarkers(f);
     if(!ms.length || k !== key || song.markers.length) return;
     song.markers = ms; song.sitUpdated = f.lastModified || Date.now(); save(); renderMarkers(); drawWave();
-    toast(`Sound it! のマーカー ${ms.length}件を取り込みました`);
+    toast(m4a ? `曲に入っているマーカー ${ms.length}件を取り込みました` : `Sound it! のマーカー ${ms.length}件を取り込みました`);
   }catch(e){}
 }
 
-function loadFile(i){
+function loadFile(i, opt = {}){
   const f = files[i]; if(!f) return;
   if(i !== curIdx) savePos();          // 切り替え前の曲の位置を保存
   switching = true;
@@ -364,16 +401,19 @@ function loadFile(i){
   $('#songSel').value = i; $('#title').textContent = f.name;
   const saved = store.get(key);
   song = Object.assign(blankSong(), saved || {});
+  song.loop = song.a != null && song.b != null;   // A点とB点が両方あれば、いつでもリピート
   song.name = f.name;
   audio.src = URL.createObjectURL(f);
   setPitchLock(); applyRate();
   view.start = 0; lastTime = 0; peaks = null; editIdx = -1;
   if(saved && (saved.markers.length || saved.a != null)) toast(`保存済み：マーカー ${saved.markers.length}件` + (saved.a != null ? '・A-B区間' : '') + ' を読み込みました');
   if('mediaSession' in navigator){ try{ navigator.mediaSession.metadata = new MediaMetadata({ title: f.name, artist: '練習プレイヤー' }); }catch(e){} }
-  const startPos = song.pos || 0;
+  // 自動で次の曲へ進んだ時は、保存位置ではなく先頭（A-Bリピート中ならA点）から再生する
+  const startPos = opt.autoplay ? (song.loop && song.a != null && song.b != null ? song.a : 0) : (song.pos || 0);
   audio.addEventListener('loadedmetadata', () => {
     if(startPos > 0 && startPos < dur() - 0.5){ audio.currentTime = startPos; lastTime = startPos; ensureVisible(true); refresh(); }
     switching = false;
+    if(opt.autoplay) audio.play().catch(() => toast('再生できませんでした'));
   }, { once: true });
   updateTitle();
   renderAll();
@@ -521,11 +561,15 @@ function applyHeight(){
   cv.style.height = HEIGHTS[prefs.height] + 'px';
   document.querySelectorAll('[data-h]').forEach(b => b.classList.toggle('on', b.dataset.h === prefs.height));
   drawWave();
+  if(typeof setTopH === 'function') setTopH();   // 波形の高さを変えると上の固定部分の高さも変わる
 }
 document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => { prefs.height = b.dataset.h; store.set('renshu:prefs', prefs); applyHeight(); });
 new ResizeObserver(() => drawWave()).observe(cv);
 // 上の固定部分（波形・再生ボタン）の高さ：右列をそのすぐ下に固定するために使う
-new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', $('.top').offsetHeight + 'px')).observe($('.top'));
+const setTopH = () => document.documentElement.style.setProperty('--top-h', $('.top').offsetHeight + 'px');
+setTopH();
+window.addEventListener('resize', setTopH);
+new ResizeObserver(setTopH).observe($('.top'));
 
 /* ---------- transport ---------- */
 function togglePlay(){
@@ -568,8 +612,20 @@ audio.addEventListener('timeupdate', () => {
 });
 window.addEventListener('pagehide', savePos);
 document.addEventListener('visibilitychange', () => { if(document.hidden) savePos(); });
+// 曲の終わりでどうするか：off＝止まる / one＝1曲リピート / all＝フォルダ内（開いた曲）を順番にリピート
+const REP = { off: 'リピートなし', one: '🔂 1曲', all: '🔁 フォルダ' };
+const REP_MSG = { off: 'リピートなし（曲の終わりで止まります）', one: '1曲リピート（同じ曲をくり返します）', all: 'フォルダ内リピート（開いた曲を順番にくり返します）' };
+let repMode = REP[prefs.repeat] ? prefs.repeat : 'off';
+function renderRep(){ const b = $('#repBtn'); b.textContent = REP[repMode]; b.classList.toggle('on', repMode !== 'off'); }
+$('#repBtn').onclick = () => {
+  repMode = repMode === 'off' ? 'one' : repMode === 'one' ? 'all' : 'off';
+  prefs.repeat = repMode; store.set('renshu:prefs', prefs); renderRep(); toast(REP_MSG[repMode]);
+};
+renderRep();
 audio.addEventListener('ended', () => {
-  if(song.loop && song.a != null && song.b != null){ audio.currentTime = song.a; lastTime = song.a; audio.play(); }
+  if(song.loop && song.a != null && song.b != null){ audio.currentTime = song.a; lastTime = song.a; audio.play(); return; }
+  if(repMode === 'one' || (repMode === 'all' && files.length < 2)){ audio.currentTime = 0; lastTime = 0; audio.play(); return; }
+  if(repMode === 'all'){ song.pos = 0; save(); loadFile((curIdx + 1) % files.length, { autoplay: true }); }
 });
 
 function checkLoop(){
@@ -607,20 +663,21 @@ function setPoint(k, t){
   song[k] = t == null ? null : Math.min(Math.max(0, t), dur() || t);
   if(song.a != null && song.b != null && song.a > song.b){ const x = song.a; song.a = song.b; song.b = x; }
   if(song.a != null && song.b != null && song.a === song.b) song.b = null;
+  // A点とB点が両方決まったら自動でリピート（片方だけならリピートしない）
+  const was = song.loop;
+  song.loop = song.a != null && song.b != null;
   save(); renderMarkers(); drawWave();
+  if(song.loop && !was){
+    toast('A-B区間をリピートします');
+    if(!audio.paused && (now() < song.a || now() >= song.b)) seek(song.a);
+  }
 }
 $('#setA').onclick = () => setPoint('a', now());
-$('#setB').onclick = () => { if(!needSong() && song.a != null && now() <= song.a){ toast('B点はA点より後にしてください'); return; } setPoint('b', now()); if(song.a != null && song.b != null && !song.loop){ song.loop = true; save(); renderAB(); toast('A-Bリピートを ON にしました'); } };
+$('#setB').onclick = () => { if(!needSong() && song.a != null && now() <= song.a){ toast('B点はA点より後にしてください'); return; } setPoint('b', now()); };
 $('#aM').onclick = () => song.a != null && setPoint('a', song.a - 0.1);
 $('#aP').onclick = () => song.a != null && setPoint('a', song.a + 0.1);
 $('#bM').onclick = () => song.b != null && setPoint('b', song.b - 0.1);
 $('#bP').onclick = () => song.b != null && setPoint('b', song.b + 0.1);
-$('#loopBtn').onclick = () => {
-  if(needSong()) return;
-  if(song.a == null || song.b == null){ toast('A点とB点を両方決めてください'); return; }
-  song.loop = !song.loop; save(); renderAB();
-  if(song.loop && (now() < song.a || now() >= song.b)) seek(song.a);
-};
 $('#goA').onclick = () => { if(song.a != null) seek(song.a); else toast('A点がまだありません'); };
 $('#clearAB').onclick = () => { if(needSong()) return; song.a = song.b = null; song.loop = false; save(); renderMarkers(); drawWave(); };
 // A点・B点と同じ位置にあるマーカーの番号（なければ0）
@@ -630,12 +687,10 @@ function renderAB(){
   $('#bTxt').textContent = fmt(song.b);
   [['a', '#aNo'], ['b', '#bNo']].forEach(([k, id]) => {
     const n = markerNo(song[k]), el = $(id);
-    el.textContent = n ? 'マーカー ' + n : '';
-    el.classList.toggle('show', !!n);
+    const txt = n ? 'マーカー ' + n : (k === 'a' && isAt(song.a, 0)) ? '先頭' : (k === 'b' && dur() && isAt(song.b, dur())) ? '最後' : '';
+    el.textContent = txt;
+    el.classList.toggle('show', !!txt);
   });
-  const lb = $('#loopBtn');
-  lb.textContent = song.loop ? '🔁 リピート ON' : '🔁 リピート OFF';
-  lb.classList.toggle('on', !!song.loop);
 }
 
 /* ---------- speed ---------- */
@@ -681,7 +736,9 @@ function renderMarkers(){
   applyListClosed();
   renderAB();
   lastNear = -2;
-  if(!song.markers.length){ const li = document.createElement('li'); li.className = 'empty'; li.textContent = curIdx < 0 ? '曲を開くとマーカーを付けられます' : '再生中に「＋」を押すとマーカーが付きます'; ul.appendChild(li); return; }
+  const D = dur();
+  if(D) ul.appendChild(fixedRow('先頭', 0));          // 曲の最初（A点用）
+  if(!song.markers.length){ const li = document.createElement('li'); li.className = 'empty'; li.textContent = curIdx < 0 ? '曲を開くとマーカーを付けられます' : '再生中に「＋」を押すとマーカーが付きます'; ul.appendChild(li); }
   song.markers.forEach((m, i) => {
     const li = document.createElement('li'); li.className = 'mrow' + (isStart(m) ? ' start' : ''); li.dataset.i = i;
     li.innerHTML = `<button class="mgo" data-act="go" aria-label="マーカー${i + 1}へ移動"><span class="mnum">${i + 1}</span><span class="mtxt"><span class="mtime">${fmt(m.t)} <span class="mstart">▶ ここから再生</span></span><span class="mlabel"></span></span></button>
@@ -709,8 +766,28 @@ function renderMarkers(){
     };
     ul.appendChild(li);
   });
+  if(D) ul.appendChild(fixedRow('最後', D));          // 曲の最後（B点用）
   highlightNear();
 }
+// 「先頭」「最後」の固定マーカー（曲データには保存しない・番号なし・削除できない）
+function fixedRow(name, t){
+  const first = t === 0;
+  const li = document.createElement('li'); li.className = 'mrow fixed';
+  li.innerHTML = `<button class="mgo" data-act="go" aria-label="${name}へ移動"><span class="mnum">${first ? '▶' : '■'}</span><span class="mtxt"><span class="mtime">${fmt(t)}</span><span class="mlabel">${name}</span></span></button>
+    <button class="ma${first && isAt(song.a, 0) ? ' sel' : ''}" data-act="a" aria-label="A点にする"${first ? '' : ' disabled'}>A</button>
+    <button class="mb${!first && isAt(song.b, dur()) ? ' sel' : ''}" data-act="b" aria-label="B点にする"${first ? ' disabled' : ''}>B</button>
+    <span></span>`;
+  li.onclick = e => {
+    const btn = e.target.closest('[data-act]'); if(!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if(act === 'go') seek(t);
+    else if(act === 'a') setPoint('a', 0);
+    else if(act === 'b') setPoint('b', dur());
+  };
+  return li;
+}
+function isAt(v, t){ return v != null && Math.abs(v - t) < 0.05; }
+
 var lastNear = -2;
 function highlightNear(){
   const t = now(); let idx = -1;
