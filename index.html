@@ -55,6 +55,8 @@ button.small{min-height:44px;padding:0 10px;font-size:15px}
 button:disabled{opacity:.4}
 .top{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 16px 8px;border-bottom:1px solid var(--line)}
 .bar{display:flex;gap:10px;align-items:center}
+.opens{display:flex;gap:8px;flex:none}
+.opens button{white-space:nowrap;min-height:48px}
 .bar .title{flex:1;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar #repBtn{flex:none;white-space:nowrap;min-height:48px}
 .bar select{flex:1;min-width:0;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--panel);padding:0 10px}
@@ -68,6 +70,10 @@ canvas#wave{display:block;width:100%;height:64px;touch-action:none}
 .transport{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}
 .transport button{font-size:16px;padding:0 4px}
 #play{font-size:26px}
+@media (max-width:640px), (orientation:landscape) and (max-height:560px){   /* スマホ：開くボタン3つを上の段、曲名とリピートを下の段に */
+  .bar{flex-wrap:wrap;gap:8px}
+  .opens{flex:1 0 100%;gap:6px} .opens button{flex:1 1 auto;padding-left:6px;padding-right:6px;font-size:14px}
+}
 @media (max-width:520px){
   .transport{gap:5px} .transport .lg{display:none} .transport button{font-size:17px;white-space:nowrap}
   .top{padding:8px 12px 8px} main{padding:10px 12px 40px}
@@ -136,6 +142,7 @@ input[type=range]{width:100%;height:40px;accent-color:var(--accent)}
 /* 「先頭」「最後」の固定マーカー：灰色の記号で通常のマーカーと区別 */
 .mrow.fixed{border-style:dashed}
 .mrow.fixed .mnum{background:var(--muted);font-size:13px}
+.hidden{display:none!important}
 .hint{color:var(--muted);font-size:14px;line-height:1.6;margin:0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--head);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s;max-width:calc(100% - 32px);z-index:20}
 .toast.show{opacity:.95}
@@ -147,11 +154,17 @@ input[type=range]{width:100%;height:40px;accent-color:var(--accent)}
 <body>
 <div class="top">
   <div class="bar">
-    <button class="primary" id="openBtn">📂 曲を開く</button>
+    <div class="opens">
+      <button class="primary" id="openBtn">📂 曲を開く</button>
+      <button id="openDirBtn" title="フォルダの中の曲をまとめて開く">📁 フォルダ</button>
+      <button id="addBtn" title="今の一覧に曲を足す">＋ 曲を追加</button>
+    </div>
     <select id="songSel" class="hidden" aria-label="曲の選択"></select>
     <div class="title" id="title">曲が選ばれていません</div>
     <button class="small" id="repBtn" title="曲の終わりでどうするか（タップで切り替え）">リピートなし</button>
     <input type="file" id="fileIn" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma" multiple hidden>
+    <input type="file" id="addIn" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma" multiple hidden>
+    <input type="file" id="dirIn" webkitdirectory multiple hidden>
   </div>
   <div class="wavewrap">
     <canvas id="wave" aria-label="波形（タップで移動、左右ドラッグでスクロール）"></canvas>
@@ -295,6 +308,33 @@ $('#fileIn').onchange = e => {
   if(!list.length) return;
   files = list; renderSongSel(); loadFile(0);
   e.target.value = '';
+};
+/* フォルダを開く：選んだフォルダの曲を名前順に全部並べる（直下に曲がなければ、その中のフォルダの曲） */
+const AUDIO_EXT = /\.(wav|mp3|m4a|aac|flac|ogg|opus|wma)$/i;
+if(!('webkitdirectory' in document.createElement('input'))) $('#openDirBtn').classList.add('hidden');   // フォルダを選べない端末では出さない
+$('#openDirBtn').onclick = () => $('#dirIn').click();
+$('#dirIn').onchange = e => {
+  const all = [...e.target.files].filter(f => AUDIO_EXT.test(f.name) && !f.name.startsWith('.'));
+  e.target.value = '';
+  const depth = f => (f.webkitRelativePath || f.name).split('/').length;
+  const top = all.filter(f => depth(f) <= 2), list = top.length ? top : all;
+  if(!list.length){ toast('このフォルダには曲が見つかりませんでした'); return; }
+  const path = f => f.webkitRelativePath || f.name;
+  list.sort((x, y) => path(x).localeCompare(path(y), 'ja', { numeric: true }));
+  files = list; renderSongSel(); loadFile(0);
+  toast(`フォルダの曲を ${list.length}曲 開きました`);
+};
+/* 曲を追加：今の一覧の後ろに足す（再生中の曲はそのまま） */
+$('#addBtn').onclick = () => $('#addIn').click();
+$('#addIn').onchange = e => {
+  const list = [...e.target.files]; e.target.value = '';
+  if(!list.length) return;
+  const have = new Set(files.map(f => f.name + '|' + f.size));
+  const add = list.filter(f => { const k = f.name + '|' + f.size; return !have.has(k) && have.add(k); });
+  if(!add.length){ toast('その曲はもう一覧に入っています'); return; }
+  files = files.concat(add); renderSongSel();
+  if(curIdx < 0) loadFile(0); else $('#songSel').value = curIdx;
+  toast(`${add.length}曲 追加しました（全部で ${files.length}曲）`);
 };
 $('#songSel').onchange = e => loadFile(+e.target.value);
 function renderSongSel(){
@@ -614,7 +654,7 @@ window.addEventListener('pagehide', savePos);
 document.addEventListener('visibilitychange', () => { if(document.hidden) savePos(); });
 // 曲の終わりでどうするか：off＝止まる / one＝1曲リピート / all＝フォルダ内（開いた曲）を順番にリピート
 const REP = { off: 'リピートなし', one: '🔂 1曲', all: '🔁 フォルダ' };
-const REP_MSG = { off: 'リピートなし（曲の終わりで止まります）', one: '1曲リピート（同じ曲をくり返します）', all: 'フォルダ内リピート（開いた曲を順番にくり返します）' };
+const REP_MSG = { off: 'リピートなし（曲の終わりで止まります）', one: '1曲リピート（同じ曲をくり返します）', all: 'フォルダリピート（一覧の曲を順番にくり返します）' };
 let repMode = REP[prefs.repeat] ? prefs.repeat : 'off';
 function renderRep(){ const b = $('#repBtn'); b.textContent = REP[repMode]; b.classList.toggle('on', repMode !== 'off'); }
 $('#repBtn').onclick = () => {
